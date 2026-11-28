@@ -114,8 +114,22 @@ def _build_parser() -> argparse.ArgumentParser:
     collector.add_argument("--sha256", required=True, help="可信发布渠道提供的可执行文件 SHA-256")
     collector.add_argument("--tool-id", required=True, help="可信发布渠道提供的工具身份")
     collector.add_argument("--exporter-script", help="可选：该插件单独提供的浏览器脚本路径")
+    collector.add_argument("--protocol-version", type=int, choices=(1, 2), default=1, help="采集协议版本：1=浏览器 ZIP，2=直接浏览和采集")
     collector_inspect = sub.add_parser("collector-inspect", help="用已配置插件只预检浏览器 ZIP；不下载")
     collector_inspect.add_argument("source")
+    collector_auth = sub.add_parser("collector-auth", help="v2 采集插件登录管理（status / login / logout）")
+    collector_auth.add_argument("action", choices=("status", "login", "logout"))
+    collector_catalog = sub.add_parser("collector-catalog", help="v2 采集插件目录浏览（支持课程、讲次与插件自定义筛选）")
+    collector_catalog.add_argument("--parent-id", default=None, help="上级目录的不透明 ID；省略则查询顶层目录")
+    collector_catalog.add_argument("--cursor", default=None, help="分页游标")
+    collector_catalog.add_argument("--query", default="", help="可选搜索词")
+    collector_plan = sub.add_parser("collector-plan", help="v2 采集插件预检资源与精确媒体域名；不下载")
+    collector_plan.add_argument("resource_id", help="collector-catalog 返回的不透明资源 ID")
+    collector_collect = sub.add_parser("collector-collect", help="v2 采集插件确认域名后下载并核验标准包")
+    collector_collect.add_argument("--plan-id", required=True, help="collector-plan 返回的计划 ID")
+    collector_collect.add_argument("--allowed-media-host", action="append", required=True, dest="allowed_media_hosts", help="确认的精确媒体域名，可重复")
+    collector_collect.add_argument("--output", required=True, help="新的标准资源 ZIP 输出路径")
+    collector_collect.add_argument("--collector-binding", default=None, help="可选：绑定 collector-plan 返回的插件指纹")
 
     run = sub.add_parser("run", help="面向普通用户：站点资产 ZIP 或本地音频/媒体/转写 -> 标准工作区与讲义")
     run.add_argument("--input-dir", default=None, help="扫描 ZIP 的目录；默认保存设置或桌面 CourseCompiler/输入")
@@ -912,12 +926,40 @@ def main(argv: list[str] | None = None) -> int:
                                aliases_for_course, course_folder_mode)
         if args.command == "collector-configure":
             from .external_collector import configure
-            result = configure(args.executable, args.sha256, args.tool_id, args.exporter_script)
+            result = configure(args.executable, args.sha256, args.tool_id, args.exporter_script,
+                               protocol_version=args.protocol_version)
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         if args.command == "collector-inspect":
             from .external_collector import inspect_browser_export
             print(json.dumps(inspect_browser_export(args.source), ensure_ascii=False, indent=2))
+            return 0
+        if args.command == "collector-auth":
+            from .external_collector import v2_auth_login, v2_auth_logout, v2_auth_status
+            fn = {"status": v2_auth_status, "login": v2_auth_login, "logout": v2_auth_logout}[args.action]
+            print(json.dumps(fn(), ensure_ascii=False, indent=2))
+            return 0
+        if args.command == "collector-catalog":
+            from .external_collector import v2_catalog
+            print(json.dumps(v2_catalog(parent_id=args.parent_id, cursor=args.cursor, query=args.query),
+                             ensure_ascii=False, indent=2))
+            return 0
+        if args.command == "collector-plan":
+            from .external_collector import v2_plan
+            print(json.dumps(v2_plan(args.resource_id), ensure_ascii=False, indent=2))
+            return 0
+        if args.command == "collector-collect":
+            from .external_collector import v2_collect
+            inspected = v2_collect(
+                args.plan_id,
+                args.output,
+                allowed_media_hosts=args.allowed_media_hosts,
+                expected_collector_binding=args.collector_binding,
+            )
+            print(json.dumps({
+                "output_path": str(Path(args.output).expanduser().absolute()),
+                "inspection": inspected.public(),
+            }, ensure_ascii=False, indent=2))
             return 0
         if args.command == 'directories':
             course_action = bool(args.course_output_dir or args.clear_course_output or args.course_alias

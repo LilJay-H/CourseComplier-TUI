@@ -403,6 +403,16 @@ def build_from_local_asset_zip(
     identity = input_fingerprint or asset_fingerprint(asset_zip)
     with tempfile.TemporaryDirectory(prefix="coursecompiler-local-assets-") as temporary:
         if checked_asset is None:
+            import zipfile
+            from .importers import MAX_ZIP_BYTES
+            with zipfile.ZipFile(asset_zip) as archive:
+                total_uncompressed = sum(info.file_size for info in archive.infolist())
+            if total_uncompressed > MAX_ZIP_BYTES:
+                from coursecompiler_local.assets import inspect as inspect_checked_asset
+                candidate_checked = inspect_checked_asset(asset_zip)
+                if candidate_checked.source_kind == "asset_zip":
+                    checked_asset = candidate_checked
+        if checked_asset is None:
             package = import_local_asset_zip(asset_zip, Path(temporary) / "input")
         else:
             from coursecompiler_local.assets import extract
@@ -424,23 +434,24 @@ def build_from_local_asset_zip(
             course_aliases=course_aliases, folder_name_mode=folder_name_mode)
         if output_organization is not None:
             common["output_organization"] = output_organization
+        if cache_root is not None:
+            common["cache_root"] = cache_root
         if package.transcript is not None:
             _progress(progress, "读取本地资产", 100, "使用包内转写；不重复运行 ASR")
             return prepare_lecture(workspace_root, transcript=package.transcript,
                 transcript_origin=package.transcript_origin, segments=package.segments,
                 raw_asr=package.raw_asr, audio=package.audio,
-                source_type="local_asset_package", input_fingerprint=identity, **common)
+                source_type="local_asset_package", input_fingerprint=identity,
+                **{k: v for k, v in common.items() if k != "cache_root"})
         if package.audio is not None:
             _progress(progress, "读取本地资产", 100, "使用包内音频并运行本地 ASR")
             return build_from_audio(workspace_root, audio=package.audio, device=device,
                 language=language, model_path=model_path, progress=progress,
-                cache_root=cache_root, source_type="local_asset_package",
-                input_fingerprint=identity, **common)
+                source_type="local_asset_package", input_fingerprint=identity, **common)
         _progress(progress, "读取本地资产", 100, "从包内媒体提取音频并运行本地 ASR")
         return build_from_media(workspace_root, media_source=package.media, device=device,
             language=language, model_path=model_path, progress=progress,
-            cache_root=cache_root, source_type="local_asset_package",
-            input_fingerprint=identity, **common)
+            source_type="local_asset_package", input_fingerprint=identity, **common)
 
 
 @organized_operation

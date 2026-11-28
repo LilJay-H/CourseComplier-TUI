@@ -134,9 +134,10 @@ def _parse_local_asset_manifest(value: object) -> dict:
     return parsed
 
 
-def _local_manifest_from_archive(archive: zipfile.ZipFile) -> tuple[dict, dict[str, zipfile.ZipInfo]]:
+def _local_manifest_from_archive(archive: zipfile.ZipFile, *, max_bytes: int | None = None) -> tuple[dict, dict[str, zipfile.ZipInfo]]:
     infos = archive.infolist()
-    if len(infos) > MAX_ZIP_MEMBERS or sum(info.file_size for info in infos) > MAX_ZIP_BYTES:
+    limit = MAX_ZIP_BYTES if max_bytes is None else max_bytes
+    if len(infos) > MAX_ZIP_MEMBERS or sum(info.file_size for info in infos) > limit:
         raise ValueError("本地资产 ZIP 文件数量或总解压大小超过限制")
     files: dict[str, zipfile.ZipInfo] = {}
     seen: set[str] = set()
@@ -168,8 +169,9 @@ def inspect_local_asset_zip(zip_path: str | Path) -> dict:
     source = candidate.resolve()
     if not source.is_file():
         raise FileNotFoundError(f"本地资产 ZIP 不存在或不是普通文件: {source}")
+    from coursecompiler_local.assets import _local_budget
     with zipfile.ZipFile(source) as archive:
-        manifest, _ = _local_manifest_from_archive(archive)
+        manifest, _ = _local_manifest_from_archive(archive, max_bytes=max(MAX_ZIP_BYTES, _local_budget()))
     return {**{key: manifest[key] for key in ("course_title", "lecture_id", "lecture_date")},
             "has_slides": manifest["slides_dir"] is not None}
 

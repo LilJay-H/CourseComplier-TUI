@@ -216,3 +216,92 @@ time.sleep(30)
                   "tool_id": "org.example.fixture", "exporter_script": None}
         with self.assertRaisesRegex(ValueError, "COLLECTOR_PROTOCOL"):
             bridge._invoke(config, "inspect", {})
+
+    def _write_v2_plugin(self):
+        v2 = self.root / "synthetic v2 collector"
+        v2.write_text(f'''#!{sys.executable}
+import json,sys,time,zipfile
+r=json.loads(sys.stdin.buffer.readline())
+assert r['protocol_version']==2
+m=r['method']; p=r['params']
+if m=='identity':
+ print(json.dumps({{'type':'identity','tool_id':'org.example.v2','protocol_version':2,'tool_version':'2.0','capabilities':['auth_status','auth_login','auth_logout','catalog','plan','collect']}}))
+elif m in ('auth_status','auth_login'):
+ print(json.dumps({{'type':'auth','status':'signed_in'}}))
+elif m=='auth_logout':
+ print(json.dumps({{'type':'auth','status':'signed_out'}}))
+elif m=='catalog':
+ if p['parent_id'] is None:
+  print(json.dumps({{'type':'catalog','items':[{{'id':'course-1','title':'Synthetic course','kind':'collection'}}],'next_cursor':None}}))
+ else:
+  print(json.dumps({{'type':'catalog','items':[{{'id':'lec-1','title':'Lecture 1','kind':'resource'}}],'next_cursor':None}}))
+elif m=='plan':
+ print(json.dumps({{'type':'plan','plan_id':'plan-1','title':'Lecture 1','lecture_date':'2026-11-27','media_hosts':['media.example.test'],'expires_at':int(time.time())+600}}))
+elif m=='collect':
+ print(json.dumps({{'type':'progress','stage':'downloading'}}), flush=True)
+ with zipfile.ZipFile(p['output_path'],'x') as a:
+  a.writestr('coursecompiler-input.json',json.dumps({{'schema_version':1,'lecture':{{'course_title':'Synthetic course','lecture_date':'2026-11-27'}},'transcript':{{'path':'transcript.txt'}}}}))
+  a.writestr('transcript.txt','Synthetic v2 lesson')
+ print(json.dumps({{'type':'result','output_path':p['output_path']}}))
+''')
+        v2.chmod(0o700)
+        return v2, hashlib.sha256(v2.read_bytes()).hexdigest()
+
+    def test_v2_protocol_bridge_and_cli_end_to_end(self):
+        from coursecompiler import cli
+        v2, digest = self._write_v2_plugin()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main([
+                "collector-configure", "--executable", str(v2),
+                "--sha256", digest, "--tool-id", "org.example.v2", "--protocol-version", "2",
+            ]), 0)
+        cfg = json.loads(out.getvalue())
+        self.assertEqual(cfg["protocol_version"], 2)
+        self.assertIn("collect", cfg["capabilities"])
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["collector-auth", "status"]), 0)
+        self.assertEqual(json.loads(out.getvalue())["status"], "signed_in")
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["collector-catalog", "--query", "Synthetic"]), 0)
+        courses = json.loads(out.getvalue())
+        self.assertEqual(courses["items"][0]["id"], "course-1")
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["collector-catalog", "--parent-id", "course-1"]), 0)
+        lectures = json.loads(out.getvalue())
+        self.assertEqual(lectures["items"][0]["id"], "lec-1")
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["collector-plan", "lec-1"]), 0)
+        plan = json.loads(out.getvalue())
+        self.assertEqual(plan["media_hosts"], ["media.example.test"])
+
+        target = self.root / "v2-standard.zip"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main([
+                "collector-collect", "--plan-id", plan["plan_id"],
+                "--allowed-media-host", "media.example.test",
+                "--collector-binding", plan["collector_binding"],
+                "--output", str(target),
+            ]), 0)
+        collected = json.loads(out.getvalue())
+        self.assertEqual(collected["output_path"], str(target))
+        self.assertTrue(collected["inspection"]["ready"])
+
+    def test_v2_rejects_credential_like_titles_and_sanitizes_errors(self):
+        v2, digest = self._write_v2_plugin()
+        bridge.configure(str(v2), digest, "org.example.v2", protocol_version=2)
+        bad_catalog = {"type": "catalog", "items": [{"id": "lec-1", "title": "auth_key=LEAKED_SECRET", "kind": "resource"}], "next_cursor": None}
+        with patch.object(bridge, "_identity", return_value={"capabilities": ["catalog"]}), \
+             patch.object(bridge, "_invoke", return_value=bad_catalog):
+            with self.assertRaisesRegex(ValueError, "COLLECTOR_PROTOCOL") as raised:
+                bridge.v2_catalog()
+        self.assertNotIn("LEAKED_SECRET", str(raised.exception))
