@@ -1,7 +1,8 @@
-"""Site-neutral v1 acquisition bridge for the standalone CLI/TUI.
+"""Site-neutral v1/v2 acquisition bridge for the standalone CLI/TUI.
 
-Only a user-configured, digest-pinned executable may read browser exports.
-The local processing pipeline sees the fully validated standard package only.
+Only a user-configured, digest-pinned executable may read browser exports or
+run v2 authenticated collection. The local processing pipeline sees the fully
+validated standard package only.
 """
 from __future__ import annotations
 
@@ -19,12 +20,23 @@ import threading
 import time
 
 from .platform_support import start_task_process, terminate_process_tree
-from .settings import _check_config_path, directory_settings_path
+from .settings import _check_config_path, directory_settings_path, existing_configuration_path
 from .credentials import scan_credentials
 
 MAX_FRAME = 16 * 1024
 _CONFIG_KEYS = {"executable", "sha256", "tool_id", "exporter_script"}
+_OPTIONAL_CONFIG_KEYS = {"protocol_version"}
 _STAGES = {"preparing", "downloading", "packaging", "publishing"}
+_V2_CAPABILITIES = {"auth_status", "auth_login", "auth_logout", "catalog", "plan", "collect"}
+_SAFE_ERROR_CODES = {
+    "AUTH_REQUIRED", "AUTH_CANCELLED", "AUTH_FAILED", "ACCESS_DENIED",
+    "PLAN_EXPIRED", "HOST_NOT_ALLOWED", "INVALID_RESOURCE", "INVALID_OUTPUT",
+    "RESOURCE_UNAVAILABLE", "CATALOG_TOO_LARGE", "ASSETS_INCOMPLETE",
+    "ASSETS_TOO_LARGE", "ASSET_DOWNLOAD_FAILED", "SECURE_STORAGE_UNAVAILABLE",
+    "LOGIN_ENGINE_UNAVAILABLE", "INSECURE_RESOURCE",
+}
+_OPAQUE_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,256}$")
+_HOST_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
 
 def _group_has_no_live_members(pid: int) -> bool:
@@ -68,8 +80,14 @@ def _digest(path: Path) -> str:
 
 
 def _validated(value: object) -> dict:
-    if not isinstance(value, dict) or set(value) != _CONFIG_KEYS:
+    if not isinstance(value, dict):
         raise ValueError("COLLECTOR_CONFIG: 插件配置无效，请重新配置")
+    keys = set(value)
+    if not _CONFIG_KEYS.issubset(keys) or not keys.issubset(_CONFIG_KEYS | _OPTIONAL_CONFIG_KEYS):
+        raise ValueError("COLLECTOR_CONFIG: 插件配置无效，请重新配置")
+    protocol_version = value.get("protocol_version", 1)
+    if type(protocol_version) is not int or protocol_version not in (1, 2):
+        raise ValueError("COLLECTOR_CONFIG: 插件协议版本无效，仅支持 1 或 2")
     if not isinstance(value["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", value["sha256"]):
         raise ValueError("COLLECTOR_CONFIG: 需要可信发布渠道提供的 SHA-256")
     if not isinstance(value["tool_id"], str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,79}", value["tool_id"]):
@@ -88,7 +106,7 @@ def _validated(value: object) -> dict:
 
 
 def load_configuration() -> dict:
-    path = configuration_path()
+    path = existing_configuration_path(configuration_path())
     _check_config_path(path)
     if not path.exists():
         raise ValueError("COLLECTOR_NOT_CONFIGURED: 浏览器 ZIP 需要独立采集插件；先运行 course-compiler collector-configure --help")
@@ -102,7 +120,7 @@ def load_configuration() -> dict:
 
 
 def configured_exporter_script() -> Path | None:
-    path = configuration_path()
+    path = existing_configuration_path(configuration_path())
     if not path.exists():
         return None
     try:
@@ -119,9 +137,24 @@ def configured_exporter_script() -> Path | None:
         return None
 
 
-def _invoke(config: dict, method: str, params: dict, *, progress=None, timeout=30) -> dict:
+def _terminal_type(protocol_version: int, method: str) -> str:
+    if protocol_version == 1:
+        return {"identity": "identity", "inspect": "inspection", "convert": "result"}[method]
+    return {
+        "identity": "identity",
+        "auth_status": "auth",
+        "auth_login": "auth",
+        "auth_logout": "auth",
+        "catalog": "catalog",
+        "plan": "plan",
+        "collect": "result",
+    }[method]
+
+
+def _invoke(config: dict, method: str, params: dict, *, protocol_version: int = 1, progress=None, timeout=30) -> dict:
     _validated(config)
-    request = json.dumps({"protocol_version": 1, "method": method, "params": params}, ensure_ascii=False).encode() + b"\n"
+    expected_terminal = _terminal_type(protocol_version, method)
+    request = json.dumps({"protocol_version": protocol_version, "method": method, "params": params}, ensure_ascii=False).encode() + b"\n"
     if len(request) > MAX_FRAME:
         raise ValueError("COLLECTOR_REQUEST_LIMIT")
     env = dict(os.environ)
@@ -186,7 +219,7 @@ def _invoke(config: dict, method: str, params: dict, *, progress=None, timeout=3
                 raise ValueError("COLLECTOR_PROTOCOL: 插件响应无效") from exc
             if not isinstance(frame, dict):
                 raise ValueError("COLLECTOR_PROTOCOL: 插件响应无效")
-            if frame.get("type") == "progress" and method == "convert":
+            if frame.get("type") == "progress" and method in {"convert", "collect"}:
                 # Byte frames are counted apart: a long download from a plugin that
                 # reports often must not trip the stage-frame limit hours in.
                 if "completed_bytes" in frame:
@@ -199,11 +232,13 @@ def _invoke(config: dict, method: str, params: dict, *, progress=None, timeout=3
                     progress("本机采集", *_progress_display(frame))
             elif frame.get("type") == "error":
                 # Only known codes map to fixed local wording; plugin messages are never echoed.
-                if frame.get("code") == "COLLECTOR_NO_MEDIA":
+                raw_code = frame.get("code")
+                if raw_code == "COLLECTOR_NO_MEDIA":
                     raise ValueError("COLLECTOR_NO_MEDIA: 资料包里没有回放视频地址，通常是网页没加载完就导出了；"
                                      "请打开该课的回放页，等视频和 PPT 加载完成后重新导出；原件已保留")
-                raise ValueError("COLLECTOR_FAILED: 采集未完成，请检查授权、媒体域名和插件；原件已保留")
-            elif frame.get("type") == {"identity":"identity", "inspect":"inspection", "convert":"result"}[method]:
+                safe_code = raw_code if isinstance(raw_code, str) and raw_code in _SAFE_ERROR_CODES else "COLLECTOR_FAILED"
+                raise ValueError(f"{safe_code}: 采集未完成，请检查授权、媒体域名和插件；原件已保留")
+            elif frame.get("type") == expected_terminal:
                 terminal = frame
             else:
                 raise ValueError("COLLECTOR_PROTOCOL: 插件响应类型无效")
@@ -263,21 +298,31 @@ def _progress_display(frame: dict) -> tuple[int, str]:
             "packaging": (80, "生成标准包"), "publishing": (95, "发布标准包")}[stage]
 
 
-def _identity(config: dict) -> list:
-    frame = _invoke(config, "identity", {})
-    capabilities = frame.get("capabilities", [])
-    if (frame.get("tool_id") != config["tool_id"] or frame.get("protocol_version") != 1
-            or not isinstance(frame.get("tool_version"), str) or not isinstance(capabilities, list)
-            or not all(cap in capabilities for cap in ("inspect", "convert"))):
+def _identity(config: dict, *, protocol_version: int = 1) -> dict:
+    frame = _invoke(config, "identity", {}, protocol_version=protocol_version)
+    caps = frame.get("capabilities")
+    if (frame.get("tool_id") != config["tool_id"] or frame.get("protocol_version") != protocol_version
+            or not isinstance(frame.get("tool_version"), str)
+            or not isinstance(caps, list) or not all(isinstance(cap, str) for cap in caps)):
         raise ValueError("COLLECTOR_IDENTITY: 工具身份或协议不匹配")
-    return capabilities
+    if protocol_version == 1:
+        if not all(cap in caps for cap in ("inspect", "convert")):
+            raise ValueError("COLLECTOR_IDENTITY: 工具身份或协议不匹配")
+    else:
+        if not caps or not set(caps).issubset(_V2_CAPABILITIES):
+            raise ValueError("COLLECTOR_IDENTITY: v2 插件能力声明无效")
+    return frame
 
 
-def configure(executable: str, sha256: str, tool_id: str, exporter_script: str | None = None) -> dict:
+def configure(executable: str, sha256: str, tool_id: str, exporter_script: str | None = None, *, protocol_version: int = 1) -> dict:
+    if type(protocol_version) is not int or protocol_version not in (1, 2):
+        raise ValueError("COLLECTOR_CONFIG: 插件协议版本无效，仅支持 1 或 2")
     value = {"executable": str(Path(executable).expanduser().absolute()), "sha256": sha256.lower(),
              "tool_id": tool_id, "exporter_script": str(Path(exporter_script).expanduser().absolute()) if exporter_script else None}
+    if protocol_version == 2:
+        value["protocol_version"] = 2
     _validated(value)
-    _identity(value)  # Always a fresh identity check, never the cache.
+    identity = _identity(value, protocol_version=protocol_version)  # Always fresh, never the cache.
     _INSPECTED.clear()
     _CAPABILITIES.clear()
     path = configuration_path()
@@ -295,11 +340,18 @@ def configure(executable: str, sha256: str, tool_id: str, exporter_script: str |
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
-    return {"tool_id": tool_id, "protocol_version": 1}
+    result = {"tool_id": tool_id, "protocol_version": protocol_version}
+    if protocol_version == 2:
+        result["capabilities"] = list(identity["capabilities"])
+        result["tool_version"] = identity["tool_version"]
+    return result
 
 
 def _binding(config: dict) -> str:
-    return hashlib.sha256(json.dumps({key: config[key] for key in ("executable", "sha256", "tool_id")}, sort_keys=True).encode()).hexdigest()
+    payload = {key: config[key] for key in ("executable", "sha256", "tool_id")}
+    if config.get("protocol_version", 1) != 1:
+        payload["protocol_version"] = config["protocol_version"]
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
 # One CLI run used to inspect the same export five times (each an identity plus
@@ -318,7 +370,7 @@ def _file_key(path: Path) -> tuple:
 def _capabilities(config: dict) -> list:
     key = (_binding(config), *_file_key(Path(config["executable"])))
     if key not in _CAPABILITIES:
-        _CAPABILITIES[key] = _identity(config)
+        _CAPABILITIES[key] = list(_identity(config)["capabilities"])
     return _CAPABILITIES[key]
 
 
@@ -392,7 +444,159 @@ def convert_browser_export(source: str | Path, output: str | Path, *, allowed_me
     result = _invoke(config, "convert", params, progress=progress, timeout=6 * 60 * 60)
     if result.get("output_path") != str(target):
         raise ValueError("COLLECTOR_PROTOCOL: 插件输出路径无效")
-    from handouter_local.assets import inspect
+    from coursecompiler_local.assets import inspect
+    inspected = inspect(target)
+    if inspected.source_kind != "asset_zip":
+        raise ValueError("COLLECTOR_OUTPUT_INVALID: 标准包未通过完整预检")
+    return inspected
+
+
+def _require_v2(configuration: dict | None, capability: str) -> tuple[dict, dict]:
+    config = load_configuration() if configuration is None else _validated(configuration)
+    if config.get("protocol_version", 1) != 2:
+        raise ValueError("COLLECTOR_V2_REQUIRED: 当前插件未以协议 2 配置，请先运行 course-compiler collector-configure --protocol-version 2 ...")
+    identity = _identity(config, protocol_version=2)
+    if capability not in identity["capabilities"]:
+        raise ValueError(f"COLLECTOR_CAPABILITY_UNAVAILABLE: 已配置插件未声明 {capability} 能力")
+    return config, identity
+
+
+def _check_safe_title(title: object) -> str:
+    if (not isinstance(title, str) or not title.strip() or len(title) > 300
+            or any(ord(char) < 32 for char in title) or "://" in title):
+        raise ValueError("COLLECTOR_PROTOCOL: 插件显示信息无效")
+    if scan_credentials(title).errors or scan_credentials(title).warnings:
+        raise ValueError("COLLECTOR_PROTOCOL: 插件显示信息包含敏感字段")
+    return title
+
+
+def _check_media_hosts(hosts: object) -> list[str]:
+    if (not isinstance(hosts, list) or not 1 <= len(hosts) <= 16
+            or any(not isinstance(host, str) or len(host) > 253
+                   or not all(_HOST_LABEL_RE.fullmatch(label) for label in host.split("."))
+                   for host in hosts)
+            or len(set(hosts)) != len(hosts)):
+        raise ValueError("COLLECTOR_PROTOCOL: 插件媒体域名列表无效")
+    return list(hosts)
+
+
+def _check_opaque_id(value: object, label: str) -> str:
+    if not isinstance(value, str) or not _OPAQUE_ID_RE.fullmatch(value):
+        raise ValueError(f"COLLECTOR_PROTOCOL: 插件返回的 {label} 无效")
+    if scan_credentials(value).errors or scan_credentials(value).warnings:
+        raise ValueError(f"COLLECTOR_PROTOCOL: 插件返回的 {label} 包含敏感字段")
+    return value
+
+
+def v2_auth_status(*, configuration: dict | None = None) -> dict:
+    config, _ = _require_v2(configuration, "auth_status")
+    frame = _invoke(config, "auth_status", {}, protocol_version=2, timeout=60)
+    status = frame.get("status")
+    if status not in ("signed_in", "signed_out"):
+        raise ValueError("COLLECTOR_PROTOCOL: 插件登录状态无效")
+    return {"status": status, "tool_id": config["tool_id"], "protocol_version": 2}
+
+
+def v2_auth_login(*, configuration: dict | None = None, timeout: int = 600) -> dict:
+    config, _ = _require_v2(configuration, "auth_login")
+    frame = _invoke(config, "auth_login", {}, protocol_version=2, timeout=timeout)
+    status = frame.get("status")
+    if status not in ("signed_in", "signed_out"):
+        raise ValueError("COLLECTOR_PROTOCOL: 插件登录响应无效")
+    return {"status": status, "tool_id": config["tool_id"], "protocol_version": 2}
+
+
+def v2_auth_logout(*, configuration: dict | None = None) -> dict:
+    config, _ = _require_v2(configuration, "auth_logout")
+    frame = _invoke(config, "auth_logout", {}, protocol_version=2, timeout=60)
+    status = frame.get("status")
+    if status not in ("signed_in", "signed_out"):
+        raise ValueError("COLLECTOR_PROTOCOL: 插件登出响应无效")
+    return {"status": status, "tool_id": config["tool_id"], "protocol_version": 2}
+
+
+def v2_catalog(*, parent_id: str | None = None, cursor: str | None = None, query: str = "", configuration: dict | None = None) -> dict:
+    if parent_id is not None:
+        _check_opaque_id(parent_id, "parent_id")
+    if cursor is not None:
+        _check_opaque_id(cursor, "cursor")
+    if not isinstance(query, str) or len(query) > 200 or any(ord(c) < 32 for c in query):
+        raise ValueError("COLLECTOR_REQUEST: 搜索词无效")
+    config, _ = _require_v2(configuration, "catalog")
+    frame = _invoke(config, "catalog", {"parent_id": parent_id, "cursor": cursor, "query": query}, protocol_version=2, timeout=60)
+    raw_items = frame.get("items")
+    next_cursor = frame.get("next_cursor")
+    if not isinstance(raw_items, list) or len(raw_items) > 100:
+        raise ValueError("COLLECTOR_PROTOCOL: 插件目录条目无效")
+    if next_cursor is not None:
+        _check_opaque_id(next_cursor, "next_cursor")
+    items = []
+    for item in raw_items:
+        if not isinstance(item, dict) or item.get("kind") not in ("collection", "resource"):
+            raise ValueError("COLLECTOR_PROTOCOL: 插件目录项格式无效")
+        items.append({
+            "id": _check_opaque_id(item.get("id"), "item.id"),
+            "title": _check_safe_title(item.get("title")),
+            "kind": item["kind"],
+        })
+    return {"items": items, "next_cursor": next_cursor, "tool_id": config["tool_id"], "protocol_version": 2}
+
+
+def v2_plan(resource_id: str, *, configuration: dict | None = None) -> dict:
+    _check_opaque_id(resource_id, "resource_id")
+    config, _ = _require_v2(configuration, "plan")
+    frame = _invoke(config, "plan", {"resource_id": resource_id}, protocol_version=2, timeout=60)
+    plan_id = _check_opaque_id(frame.get("plan_id"), "plan_id")
+    title = _check_safe_title(frame.get("title"))
+    hosts = _check_media_hosts(frame.get("media_hosts"))
+    day = frame.get("lecture_date")
+    if day is not None:
+        from .organization import lecture_date
+        day = lecture_date(day)
+    expires_at = frame.get("expires_at")
+    now = int(time.time())
+    if type(expires_at) is not int or expires_at <= now or expires_at > now + 24 * 60 * 60:
+        raise ValueError("COLLECTOR_PROTOCOL: 插件采集计划有效期无效")
+    return {
+        "plan_id": plan_id,
+        "title": title,
+        "lecture_date": day,
+        "media_hosts": hosts,
+        "expires_at": expires_at,
+        "collector_binding": _binding(config),
+        "tool_id": config["tool_id"],
+        "protocol_version": 2,
+    }
+
+
+def v2_collect(
+    plan_id: str,
+    output: str | Path,
+    *,
+    allowed_media_hosts: list[str],
+    expected_collector_binding: str | None = None,
+    progress=None,
+    configuration: dict | None = None,
+):
+    _check_opaque_id(plan_id, "plan_id")
+    hosts = _check_media_hosts(allowed_media_hosts)
+    config, _ = _require_v2(configuration, "collect")
+    if expected_collector_binding is not None and _binding(config) != expected_collector_binding:
+        raise ValueError("COLLECTOR_CHANGED: 已确认的插件配置已变化，请重新预检")
+    target = Path(output).expanduser().absolute()
+    if target.exists() or target.is_symlink() or not target.parent.is_dir():
+        raise ValueError("COLLECTOR_OUTPUT: 输出必须是新的标准包路径")
+    result = _invoke(
+        config,
+        "collect",
+        {"plan_id": plan_id, "allowed_media_hosts": hosts, "output_path": str(target)},
+        protocol_version=2,
+        progress=progress,
+        timeout=6 * 60 * 60,
+    )
+    if result.get("output_path") != str(target):
+        raise ValueError("COLLECTOR_PROTOCOL: 插件输出路径无效")
+    from coursecompiler_local.assets import inspect
     inspected = inspect(target)
     if inspected.source_kind != "asset_zip":
         raise ValueError("COLLECTOR_OUTPUT_INVALID: 标准包未通过完整预检")

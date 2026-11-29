@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from handouter import tui, tui_text
+from coursecompiler import tui, tui_text
 
 
 def _fields(template: str) -> set[str]:
@@ -87,7 +87,7 @@ class TUILanguageTests(unittest.TestCase):
         workspace = Path(tempfile.mkdtemp())
         plan = MagicMock(action='partial', task_id='t1', completed={}, pending={'deep': 'x'}, errors=(), warnings=(),
                          quality={})
-        with patch('handouter.tasks.plan_task', return_value=plan), \
+        with patch('coursecompiler.tasks.plan_task', return_value=plan), \
              patch.object(tui, 'read_bytes', side_effect=[b'{}', b'{"expected_outputs": {"deep": "notes/a.md"}}']), \
              patch.object(tui, 'package_for_workspace', return_value=None):
             tui.set_language('zh')

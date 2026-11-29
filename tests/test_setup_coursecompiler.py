@@ -11,7 +11,7 @@ import subprocess
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import setup_handouter as setup
+import setup_coursecompiler as setup
 
 
 class SetupTests(unittest.TestCase):

@@ -13,13 +13,13 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from handouter import service, tui
-from handouter.agents import diagnosis
-from handouter.media import AudioExtractResult
-from handouter.organization import MATERIALS
-from handouter.service import prepare_lecture
-from handouter.stage_cache import MaterialCache, SourceAlias
-from handouter.workspace import _copy_cached
+from coursecompiler import service, tui
+from coursecompiler.agents import diagnosis
+from coursecompiler.media import AudioExtractResult
+from coursecompiler.organization import MATERIALS
+from coursecompiler.service import prepare_lecture
+from coursecompiler.stage_cache import MaterialCache, SourceAlias
+from coursecompiler.workspace import _copy_cached
 
 FINGERPRINT = 'a' * 64
 PARAMS = {'device': 'auto', 'language': 'auto', 'model_path': None}
@@ -125,8 +125,8 @@ class CollectionReuseTests(unittest.TestCase):
                    'media_hosts': ['media.example.org'], 'course_title': '合成', 'lecture_date': None}
         reused = ('b' * 64, self.root / 'audio.m4a', self.slides, self.meta)
         events = []
-        with patch('handouter.external_collector.inspect_browser_export', return_value=details), \
-             patch('handouter.external_collector.convert_browser_export') as convert, \
+        with patch('coursecompiler.external_collector.inspect_browser_export', return_value=details), \
+             patch('coursecompiler.external_collector.convert_browser_export') as convert, \
              patch.object(service, '_reusable_collection', return_value=reused), \
              patch.object(service, 'build_from_media', return_value='built') as build:
             result = service.build_from_asset_zip(self.root / 'out', lecture_id='lecture', course_title='合成',
@@ -145,7 +145,7 @@ class CollectionReuseTests(unittest.TestCase):
         details = {'source_fingerprint': FINGERPRINT, 'source_sha256': 'c' * 64, 'collector_binding': 'd' * 64,
                    'media_hosts': ['media.example.org'], 'course_title': '合成', 'lecture_date': None}
         reused = ('b' * 64, self.root / 'audio.m4a', self.slides, self.meta)
-        with patch('handouter.external_collector.inspect_browser_export', return_value=details), \
+        with patch('coursecompiler.external_collector.inspect_browser_export', return_value=details), \
              patch.object(service, '_reusable_collection', return_value=reused), \
              patch.object(service, 'build_from_media') as build:
             with self.assertRaisesRegex(ValueError, 'SOURCE_CHANGED'):
@@ -158,7 +158,7 @@ class CollectionReuseTests(unittest.TestCase):
 class CollectorReuseWithinProcessTests(unittest.TestCase):
     def test_same_export_is_inspected_once_until_it_changes(self):
         import hashlib
-        from handouter import external_collector as host
+        from coursecompiler import external_collector as host
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             plugin = root / 'plugin.exe'
@@ -177,7 +177,7 @@ class CollectorReuseWithinProcessTests(unittest.TestCase):
             host._INSPECTED.clear()
             host._CAPABILITIES.clear()
             with patch.object(host, 'load_configuration', return_value=config), \
-                 patch.object(host, '_identity', side_effect=lambda _c: calls.append('identity') or ['inspect', 'convert']), \
+                 patch.object(host, '_identity', side_effect=lambda _c: calls.append('identity') or {'capabilities': ['inspect', 'convert']}), \
                  patch.object(host, '_invoke', side_effect=invoke):
                 first = host.inspect_browser_export(source)
                 for _ in range(4):
@@ -194,7 +194,7 @@ class CollectorReuseWithinProcessTests(unittest.TestCase):
 
 class CollectorByteProgressTests(unittest.TestCase):
     def test_byte_frames_fill_the_download_part_of_the_bar(self):
-        from handouter.external_collector import _progress_display
+        from coursecompiler.external_collector import _progress_display
         mb = 1024 * 1024
         self.assertEqual(_progress_display({'stage': 'downloading'})[0], 10)
         half = _progress_display({'stage': 'downloading', 'completed_bytes': 600 * mb, 'total_bytes': 1200 * mb})
@@ -208,7 +208,7 @@ class CollectorByteProgressTests(unittest.TestCase):
                 _progress_display({'stage': 'downloading', **bad})
 
     def test_switch_is_sent_only_to_plugins_that_declare_it(self):
-        from handouter import external_collector as host
+        from coursecompiler import external_collector as host
         details = {'source_sha256': 'c' * 64, 'media_hosts': ['media.example.org']}
         for capabilities, expected in ((['inspect', 'convert'], False), (['inspect', 'convert', 'progress_bytes'], True)):
             with tempfile.TemporaryDirectory() as directory, self.subTest(capabilities=capabilities):
@@ -221,7 +221,7 @@ class CollectorByteProgressTests(unittest.TestCase):
                      patch.object(host, 'inspect_browser_export', return_value=details), \
                      patch.object(host, '_capabilities', return_value=capabilities), \
                      patch.object(host, '_invoke', side_effect=invoke), \
-                     patch('handouter_local.assets.inspect', return_value=SimpleNamespace(source_kind='asset_zip')):
+                     patch('coursecompiler_local.assets.inspect', return_value=SimpleNamespace(source_kind='asset_zip')):
                     host.convert_browser_export(Path(directory) / 'browser.zip', target,
                                                 allowed_media_hosts=['media.example.org'])
                 params = calls[-1][1]
@@ -232,7 +232,7 @@ class CollectorByteProgressTests(unittest.TestCase):
 
 class RelativeInputTests(unittest.TestCase):
     def test_explicit_input_dir_wins_and_cwd_is_only_a_fallback(self):
-        from handouter.product import _relative_input
+        from coursecompiler.product import _relative_input
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             inputs = root / 'inputs'
@@ -348,7 +348,7 @@ class TUIWorkspaceInputTests(unittest.TestCase):
 
     def test_adding_a_mode_offers_to_keep_the_finished_one(self):
         plan = SimpleNamespace(completed={'deep': 'notes/deep-001.md'}, pending={})
-        with patch('handouter.tasks.plan_task', return_value=plan):
+        with patch('coursecompiler.tasks.plan_task', return_value=plan):
             done, remaining = tui._reusable_modes(self.state, self.workspace)
             self.assertEqual(done, {'deep': 'notes/deep-001.md'})
             self.assertEqual(remaining, ['summary'])
@@ -368,7 +368,7 @@ class TUIWorkspaceInputTests(unittest.TestCase):
         def plan_task(_workspace, **kwargs):
             seen.update(kwargs)
             return SimpleNamespace(action='refresh_required', completed={'deep': 'notes/deep-001.md'})
-        with patch('handouter.tasks.plan_task', side_effect=plan_task), \
+        with patch('coursecompiler.tasks.plan_task', side_effect=plan_task), \
              patch.object(tui, '_selected_input_fingerprint', return_value='f' * 64):
             self.assertEqual(tui._reusable_modes({**self.state, 'asset': 'x.zip'}, self.workspace), ({}, []))
         self.assertEqual(seen.get('input_fingerprint'), 'f' * 64)

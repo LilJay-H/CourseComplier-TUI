@@ -10,5 +10,5 @@ if "%~1"=="" (
   pause
   exit /b 1
 )
-".venv\Scripts\python.exe" -m handouter export-html "%~1"
+".venv\Scripts\python.exe" -m coursecompiler export-html "%~1"
 pause

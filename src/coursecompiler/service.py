@@ -61,7 +61,7 @@ def preflight_build(root: Path, *, lecture_id: str, course_title: str, media: bo
     not a prediction of remote media length, model downloads or peak ASR use.
     """
     _progress(progress, '材料预检', 0, '检查课件、输出目录与任务配置')
-    with tempfile.TemporaryDirectory(prefix='.handouter-preflight-', dir=root) as temporary:
+    with tempfile.TemporaryDirectory(prefix='.coursecompiler-preflight-', dir=root) as temporary:
         scratch = Path(temporary)
         transcript = scratch / 'synthetic.txt'
         transcript.write_text('Synthetic preflight 中文材料检查。', encoding='utf-8')
@@ -379,7 +379,7 @@ def build_from_asset_zip(
                 model_path=model_path, source_type="local_asset_package", progress=progress,
                 output_organization=output_organization, cache_root=cache_root,
                 input_fingerprint=fingerprint, cache_identity=identity)
-    with tempfile.TemporaryDirectory(prefix="handouter-collection-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="coursecompiler-collection-") as temporary:
         standard = Path(temporary) / "standard.zip"
         checked = convert_browser_export(asset_zip, standard, allowed_media_hosts=allowed_media_hosts or [],
             expected_source_sha256=collector_source_sha256 or details["source_sha256"],
@@ -424,7 +424,8 @@ def sweep_stale_temporaries(max_age_hours: float = 24.0) -> list[str]:
     removed = []
     cutoff = time.time() - max_age_hours * 3600
     base = Path(tempfile.gettempdir())
-    for prefix in ("handouter-collection-", "handouter-local-assets-"):
+    for prefix in ("coursecompiler-collection-", "coursecompiler-local-assets-",
+                   "handouter-collection-", "handouter-local-assets-"):  # last two: older versions
         try:
             candidates = list(base.glob(prefix + "*"))
         except OSError:
@@ -475,11 +476,11 @@ def build_from_local_asset_zip(
     # One standard-package implementation for user-made and plugin-made ZIPs:
     # full inspection (headers, sizes, CRCs) then streaming extraction of the
     # declared members only.
-    from handouter_local.assets import extract, inspect as inspect_package
+    from coursecompiler_local.assets import extract, inspect as inspect_package
     checked = checked_asset if checked_asset is not None else inspect_package(asset_zip)
     if checked.source != Path(asset_zip).resolve():
         raise ValueError("预检标准包与所选资源不匹配")
-    with tempfile.TemporaryDirectory(prefix="handouter-local-assets-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="coursecompiler-local-assets-") as temporary:
         paths = extract(checked, Path(temporary) / "input")
         package = SimpleNamespace(transcript=paths.get("transcript"),
             transcript_origin=checked.roles.get("transcript_origin"), segments=paths.get("segments_path"),
@@ -495,23 +496,25 @@ def build_from_local_asset_zip(
             course_aliases=course_aliases, folder_name_mode=folder_name_mode)
         if output_organization is not None:
             common["output_organization"] = output_organization
+        if cache_root is not None:
+            common["cache_root"] = cache_root
         if package.transcript is not None:
             _progress(progress, "读取本地资产", 100, "使用包内转写；不重复运行 ASR")
             return prepare_lecture(workspace_root, transcript=package.transcript,
                 transcript_origin=package.transcript_origin, segments=package.segments,
                 raw_asr=package.raw_asr, audio=package.audio,
-                source_type="local_asset_package", input_fingerprint=identity, **common)
+                source_type="local_asset_package", input_fingerprint=identity,
+                **{k: v for k, v in common.items() if k != "cache_root"})
         if package.audio is not None:
             _progress(progress, "读取本地资产", 100, "使用包内音频并运行本地 ASR")
             return build_from_audio(workspace_root, audio=package.audio, device=device,
                 language=language, model_path=model_path, progress=progress,
-                cache_root=cache_root, source_type="local_asset_package",
-                input_fingerprint=identity, **common)
+                source_type="local_asset_package", input_fingerprint=identity, **common)
         _progress(progress, "读取本地资产", 100, "从包内媒体提取音频并运行本地 ASR")
         return build_from_media(workspace_root, media_source=package.media, device=device,
             language=language, model_path=model_path, progress=progress,
-            cache_root=cache_root, source_type="local_asset_package",
-            input_fingerprint=identity, source_alias=source_alias, **common)
+            source_type="local_asset_package", input_fingerprint=identity,
+            source_alias=source_alias, **common)
 
 
 @organized_operation

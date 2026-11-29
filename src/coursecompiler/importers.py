@@ -1,6 +1,6 @@
 """Bounded importers for slide ZIPs and slide/transcript metadata.
 
-Standard asset packages (handouter-input.json) are handled by handouter_local.assets.
+Standard asset packages (handouter-input.json) are handled by coursecompiler_local.assets.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path, PurePosixPath
 
 from .platform_support import is_portable_path_component
+from coursecompiler_local.assets import LOCAL_ASSET_MANIFEST, standard_manifest_name
 
 MAX_ZIP_MEMBERS = 10_000
 MAX_ZIP_BYTES = 512 * 1024 * 1024
@@ -23,7 +24,6 @@ IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
 LOCAL_AUDIO_SUFFIXES = {".aac", ".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wav"}
 LOCAL_MEDIA_SUFFIXES = {".avi", ".m2ts", ".m4v", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg", ".mts", ".ts", ".webm"}
 LOCAL_TRANSCRIPT_SUFFIXES = {".txt"}
-LOCAL_ASSET_MANIFEST = "handouter-input.json"
 
 
 def _seconds_to_ms(value) -> int:

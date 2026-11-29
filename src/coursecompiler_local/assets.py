@@ -21,6 +21,16 @@ import zipfile
 from . import local_budget_env
 
 from .contract import LocalError
+LOCAL_ASSET_MANIFEST = "coursecompiler-input.json"
+_MANIFEST_NAMES = (LOCAL_ASSET_MANIFEST, "handouter-input.json")
+
+
+def standard_manifest_name(names) -> str | None:
+    matches = [name for name in _MANIFEST_NAMES if name in names]
+    if len(matches) > 1:
+        raise LocalError("INVALID_ASSET", "资料包根目录同时有新旧两个清单文件，只能保留一个")
+    return matches[0] if matches else None
+
 
 MAX_MEMBERS = 10_000
 MAX_UNCOMPRESSED = 8 * 1024**3
@@ -130,7 +140,7 @@ def _role_path(value: object, role: str, suffixes: set[str] | None = None) -> st
     path = _safe_name(value)
     if suffixes is not None and PurePosixPath(path).suffix.lower() not in suffixes:
         raise LocalError("INVALID_ASSET", f"{role} 的文件类型不受支持")
-    if path == "handouter-input.json":
+    if path in _MANIFEST_NAMES:
         raise LocalError("INVALID_ASSET", "清单文件本身不能作为资料")
     return path
 
@@ -149,7 +159,7 @@ def _date(value: object) -> str | None:
 
 def _manifest(data: object) -> tuple[int, str | None, str | None, dict[str, str], str | None]:
     if not isinstance(data, dict) or set(data) - {"schema_version", "lecture", "audio", "media", "transcript", "slides"}:
-        raise LocalError("INVALID_ASSET", "handouter-input.json 不是对象，或包含未知字段")
+        raise LocalError("INVALID_ASSET", "资料包清单不是对象，或包含未知字段")
     version = data.get("schema_version")
     if type(version) is not int or version not in (1, 2):
         raise LocalError("UNSUPPORTED_ASSET_VERSION", "资料包版本较新，请更新 Course Compiler")
@@ -323,14 +333,15 @@ def parse_slide_events(value: object, image_names: set[str]) -> list[dict]:
 
 def _declared(archive: zipfile.ZipFile) -> tuple:
     entries = _entries(archive)
-    manifest = entries.get("handouter-input.json")
-    if manifest is None:
-        raise LocalError("INVALID_ASSET", "资料包根目录缺少 handouter-input.json")
+    manifest_name = standard_manifest_name(entries)
+    if manifest_name is None:
+        raise LocalError("INVALID_ASSET", f"资料包根目录缺少 {LOCAL_ASSET_MANIFEST}（旧名 handouter-input.json 也可以）")
+    manifest = entries[manifest_name]
     try:
         version, title, day, roles, identity = _manifest(
             json.loads(_read_small(archive, manifest, MAX_METADATA).decode("utf-8-sig")))
     except (UnicodeError, json.JSONDecodeError) as exc:
-        raise LocalError("INVALID_ASSET", "handouter-input.json 不是有效的 UTF-8 JSON") from exc
+        raise LocalError("INVALID_ASSET", f"{manifest_name} 不是有效的 UTF-8 JSON") from exc
     required = {value for key, value in roles.items() if key not in {"images_dir", "transcript_origin"}}
     slide_files: tuple[str, ...] = ()
     if "images_dir" in roles:
@@ -339,7 +350,7 @@ def _declared(archive: zipfile.ZipFile) -> tuple:
                                    and "/" not in name[len(prefix):] and PurePosixPath(name).suffix.lower() in IMAGES))
         if not slide_files:
             raise LocalError("INVALID_ASSET", "声明的课件目录里没有 PNG/JPEG/WebP 图片")
-    if not required <= set(entries) or set(entries) - (required | set(slide_files) | {"handouter-input.json"}):
+    if not required <= set(entries) or set(entries) - (required | set(slide_files) | {manifest_name}):
         raise LocalError("INVALID_ASSET", "资料包缺少清单引用的文件，或含有清单没有声明的文件")
     return entries, version, title, day, roles, identity, required, slide_files
 

@@ -96,7 +96,7 @@ def run_forwarding(command: list[str], *, input_text: str, cwd: Any,
     # ignore_cleanup_errors: a grandchild still holding the log (or a virus
     # scanner) must not turn a finished Agent run into an exception that skips
     # audit and publication.
-    with tempfile.TemporaryDirectory(prefix='handouter-agent-log-', ignore_cleanup_errors=True) as directory, \
+    with tempfile.TemporaryDirectory(prefix='coursecompiler-agent-log-', ignore_cleanup_errors=True) as directory, \
             open(f'{directory}/output.log', 'wb') as sink, \
             open(f'{directory}/output.log', 'rb', buffering=0) as reader:
         done = threading.Event()
@@ -179,7 +179,7 @@ def login_status(agent: str, executable: str | None, *, timeout: float = 20) -> 
     # grandchild keeps an inherited pipe open after a timeout kills cmd.exe, and
     # reading such a pipe never finishes. A file never blocks the check.
     try:
-        with tempfile.TemporaryDirectory(prefix='handouter-login-', ignore_cleanup_errors=True) as directory:
+        with tempfile.TemporaryDirectory(prefix='coursecompiler-login-', ignore_cleanup_errors=True) as directory:
             with open(f'{directory}/out', 'wb') as out, open(f'{directory}/err', 'wb') as err:
                 returncode = subprocess.run(command, stdout=out, stderr=err, timeout=timeout,
                                             check=False, stdin=subprocess.DEVNULL).returncode

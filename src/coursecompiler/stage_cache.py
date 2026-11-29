@@ -44,12 +44,13 @@ def asset_fingerprint(path: str | Path) -> str:
 def _asset_fingerprint(path: Path) -> str:
     digest = hashlib.sha256()
     with zipfile.ZipFile(path) as archive:
-        if "handouter-input.json" not in archive.namelist():
+        from coursecompiler_local.assets import _local_budget, standard_manifest_name
+        if standard_manifest_name(archive.namelist()) is None:
             from .external_collector import inspect_browser_export
             details = inspect_browser_export(path)
             return details.get("source_fingerprint") or details["source_sha256"]
         infos = archive.infolist()
-        from handouter_local.assets import MAX_MEMBERS, _local_budget
+        from coursecompiler_local.assets import MAX_MEMBERS
         if len(infos) > MAX_MEMBERS or sum(i.file_size for i in infos) > _local_budget():
             raise ValueError('资产超出安全大小限制')
         names = set()

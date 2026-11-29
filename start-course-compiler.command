@@ -5,4 +5,4 @@ if [[ ! -x .venv/bin/python ]]; then
   echo 'Run bash setup-course-compiler.command first.'
   exit 1
 fi
-exec .venv/bin/python setup_handouter.py --start
+exec .venv/bin/python setup_coursecompiler.py --start

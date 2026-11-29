@@ -16,13 +16,13 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from handouter import cli
-from handouter.agents.base import AgentAvailability
-from handouter.agents.manual import _publish_exclusive_file, create_manual_bundle
-from handouter.agents.runner import run_cli_agent
-from handouter.agents import claude, codex
-from handouter.service import prepare_lecture
-from handouter.skill_plan import plan_modules
+from coursecompiler import cli
+from coursecompiler.agents.base import AgentAvailability
+from coursecompiler.agents.manual import _publish_exclusive_file, create_manual_bundle
+from coursecompiler.agents.runner import run_cli_agent
+from coursecompiler.agents import claude, codex
+from coursecompiler.service import prepare_lecture
+from coursecompiler.skill_plan import plan_modules
 
 
 class AgentInteractionTests(unittest.TestCase):
@@ -123,7 +123,7 @@ class AgentInteractionTests(unittest.TestCase):
         self.assertIn("handoff/skill/references/modes/deep.md", before["skill"]["modules"])
         self.assertNotIn("handoff/skill/references/modes/full.md", before["skill"]["modules"])
 
-        from handouter.service import refresh_handoff
+        from coursecompiler.service import refresh_handoff
 
         refreshed = refresh_handoff(
             self.workspace,
@@ -140,10 +140,10 @@ class AgentInteractionTests(unittest.TestCase):
         self.assertTrue(any((self.workspace / "handoff" / "history").glob("task-*-skill/references/modes/deep.md")))
 
     def test_manual_bundle_falls_back_when_hard_links_are_unavailable(self):
-        from handouter.agents import manual
+        from coursecompiler.agents import manual
 
         output = self.workspace / "handoff" / "portable-fallback.zip"
-        with patch("handouter.agents.manual.os.link", side_effect=OSError("hard links unavailable")):
+        with patch("coursecompiler.agents.manual.os.link", side_effect=OSError("hard links unavailable")):
             result = manual.create_manual_bundle(self.workspace, output=output)
         self.assertEqual(result.bundle, output.resolve())
         self.assertTrue(result.bundle.is_file())
@@ -158,7 +158,7 @@ class AgentInteractionTests(unittest.TestCase):
             Path(target).write_bytes(existing)
             raise OSError("hard links unavailable")
 
-        with patch("handouter.agents.manual.os.link", side_effect=unavailable_link):
+        with patch("coursecompiler.agents.manual.os.link", side_effect=unavailable_link):
             with self.assertRaises(FileExistsError):
                 create_manual_bundle(self.workspace, output=output)
         self.assertEqual(output.read_bytes(), existing)
@@ -173,8 +173,8 @@ class AgentInteractionTests(unittest.TestCase):
             target.write(b"partial")
             raise OSError("disk write failed")
 
-        with patch("handouter.agents.manual.os.link", side_effect=OSError("no hard links")), \
-             patch("handouter.agents.manual.shutil.copyfileobj", side_effect=broken_copy):
+        with patch("coursecompiler.agents.manual.os.link", side_effect=OSError("no hard links")), \
+             patch("coursecompiler.agents.manual.shutil.copyfileobj", side_effect=broken_copy):
             with self.assertRaisesRegex(OSError, "disk write failed"):
                 _publish_exclusive_file(source, output)
         self.assertFalse(output.exists())
@@ -197,9 +197,9 @@ class AgentInteractionTests(unittest.TestCase):
                 if path == output and mode == "xb":
                     replacement.replace(output)
 
-        with patch("handouter.agents.manual.os.link", side_effect=OSError("no hard links")), \
+        with patch("coursecompiler.agents.manual.os.link", side_effect=OSError("no hard links")), \
              patch.object(Path, "open", replace_after_close), \
-             patch("handouter.agents.manual.shutil.copyfileobj", side_effect=OSError("copy failed")):
+             patch("coursecompiler.agents.manual.shutil.copyfileobj", side_effect=OSError("copy failed")):
             with self.assertRaisesRegex(OSError, "copy failed"):
                 _publish_exclusive_file(source, output)
         self.assertEqual(output.read_bytes(), b"another task's replacement")
@@ -289,7 +289,7 @@ class AgentInteractionTests(unittest.TestCase):
         self.assertIn("handoff/skill/references/slides/source-only.md", names)
 
     def test_codex_adapter_uses_workspace_write_noninteractive_exec(self):
-        with patch("handouter.agents.codex.availability", return_value=AgentAvailability("codex", True, "/fake/codex", "cli")):
+        with patch("coursecompiler.agents.codex.availability", return_value=AgentAvailability("codex", True, "/fake/codex", "cli")):
             command = codex.build_command(self.workspace, model="model-x", platform_name="darwin")
             windows = codex.build_command(self.workspace, platform_name="win32")
         self.assertEqual(command[:2], ["/fake/codex", "exec"])
@@ -303,7 +303,7 @@ class AgentInteractionTests(unittest.TestCase):
         self.assertEqual(command[-1], "-")
 
     def test_claude_adapter_is_noninteractive(self):
-        with patch("handouter.agents.claude.availability", return_value=AgentAvailability("claude", True, "/fake/claude", "cli")):
+        with patch("coursecompiler.agents.claude.availability", return_value=AgentAvailability("claude", True, "/fake/claude", "cli")):
             command = claude.build_command(self.workspace, model="model-y")
         self.assertEqual(command[0], "/fake/claude")
         self.assertIn("--print", command)
@@ -322,9 +322,9 @@ class AgentInteractionTests(unittest.TestCase):
                 (root / relative).write_text("# Generated note\n\nCourse content.\n", encoding="utf-8")
             return SimpleNamespace(returncode=0)
 
-        with patch("handouter.agents.claude.availability", return_value=AgentAvailability("claude", True, "/fake/claude", "cli")), \
-             patch("handouter.agents.claude.build_command", return_value=["/fake/claude", "--print"]), \
-             patch("handouter.agents.runner.subprocess.run", side_effect=fake_run):
+        with patch("coursecompiler.agents.claude.availability", return_value=AgentAvailability("claude", True, "/fake/claude", "cli")), \
+             patch("coursecompiler.agents.claude.build_command", return_value=["/fake/claude", "--print"]), \
+             patch("coursecompiler.agents.runner.subprocess.run", side_effect=fake_run):
             result = run_cli_agent(self.workspace, agent="claude")
 
         self.assertTrue(result.validation_ok)
@@ -341,9 +341,9 @@ class AgentInteractionTests(unittest.TestCase):
                 path.write_text("# Generated note\n\nCourse content.\n", encoding="utf-8")
             return SimpleNamespace(returncode=0)
 
-        with patch("handouter.agents.codex.availability", return_value=AgentAvailability("codex", True, "/fake/codex", "cli")), \
-             patch("handouter.agents.codex.build_command", return_value=["/fake/codex", "exec", "-"]), \
-             patch("handouter.agents.runner.subprocess.run", side_effect=fake_run):
+        with patch("coursecompiler.agents.codex.availability", return_value=AgentAvailability("codex", True, "/fake/codex", "cli")), \
+             patch("coursecompiler.agents.codex.build_command", return_value=["/fake/codex", "exec", "-"]), \
+             patch("coursecompiler.agents.runner.subprocess.run", side_effect=fake_run):
             result = run_cli_agent(self.workspace, agent="codex")
 
         self.assertTrue(result.validation_ok)
@@ -362,9 +362,9 @@ class AgentInteractionTests(unittest.TestCase):
             (root / "transcript" / "transcript.txt").write_text("tampered", encoding="utf-8")
             return SimpleNamespace(returncode=0)
 
-        with patch("handouter.agents.codex.availability", return_value=AgentAvailability("codex", True, "/fake/codex", "cli")), \
-             patch("handouter.agents.codex.build_command", return_value=["/fake/codex", "exec", "-"]), \
-             patch("handouter.agents.runner.subprocess.run", side_effect=fake_run):
+        with patch("coursecompiler.agents.codex.availability", return_value=AgentAvailability("codex", True, "/fake/codex", "cli")), \
+             patch("coursecompiler.agents.codex.build_command", return_value=["/fake/codex", "exec", "-"]), \
+             patch("coursecompiler.agents.runner.subprocess.run", side_effect=fake_run):
             result = run_cli_agent(self.workspace, agent="codex")
         self.assertFalse(result.validation_ok)
         self.assertTrue(any("workspace:" in error for error in result.validation_errors))
@@ -382,7 +382,7 @@ class AgentInteractionTests(unittest.TestCase):
     def test_agents_cli_reports_manual_and_cli_backends(self):
         fake = [AgentAvailability("codex", True, "/codex", "cli"), AgentAvailability("claude", False, None, "cli")]
         stdout = io.StringIO()
-        with patch("handouter.cli.available_cli_agents", return_value=fake), contextlib.redirect_stdout(stdout):
+        with patch("coursecompiler.cli.available_cli_agents", return_value=fake), contextlib.redirect_stdout(stdout):
             code = cli.main(["agents"])
         self.assertEqual(code, 0)
         payload = json.loads(stdout.getvalue())
@@ -391,9 +391,9 @@ class AgentInteractionTests(unittest.TestCase):
         self.assertFalse(payload["cli"][1]["available"])
 
     def test_cli_agent_success_without_files_is_not_accepted(self):
-        with patch("handouter.agents.codex.availability", return_value=AgentAvailability("codex", True, "/fake/codex", "cli")), \
-             patch("handouter.agents.codex.build_command", return_value=["/fake/codex", "exec", "-"]), \
-             patch("handouter.agents.runner.subprocess.run", return_value=SimpleNamespace(returncode=0)):
+        with patch("coursecompiler.agents.codex.availability", return_value=AgentAvailability("codex", True, "/fake/codex", "cli")), \
+             patch("coursecompiler.agents.codex.build_command", return_value=["/fake/codex", "exec", "-"]), \
+             patch("coursecompiler.agents.runner.subprocess.run", return_value=SimpleNamespace(returncode=0)):
             result = run_cli_agent(self.workspace, agent="codex")
         self.assertFalse(result.validation_ok)
         self.assertTrue(any("不存在" in error for error in result.validation_errors))
@@ -401,7 +401,7 @@ class AgentInteractionTests(unittest.TestCase):
 
 class AgentFailureDiagnosisTests(unittest.TestCase):
     def test_known_failures_get_fixed_hints(self):
-        from handouter.agents.diagnosis import diagnose, hint_from_errors
+        from coursecompiler.agents.diagnosis import diagnose, hint_from_errors
         login = diagnose("claude", 1, "...\nNot logged in · Please run /login\n")
         self.assertIn("/login", login)
         quota = diagnose("claude", 1, "You've hit your 5-hour limit · resets 12:10pm (Asia/Shanghai)\n")
@@ -416,7 +416,7 @@ class AgentFailureDiagnosisTests(unittest.TestCase):
         self.assertIsNone(hint_from_errors(["claude exited with code 1"]))
 
     def test_forwarding_streams_output_and_keeps_tail(self):
-        from handouter.agents.diagnosis import run_forwarding
+        from coursecompiler.agents.diagnosis import run_forwarding
         script = "import sys; data = sys.stdin.read(); print('got', len(data)); print('Not logged in', file=sys.stderr); sys.exit(3)"
         stderr = io.StringIO()
         with tempfile.TemporaryDirectory() as cwd, contextlib.redirect_stderr(stderr):
@@ -427,8 +427,8 @@ class AgentFailureDiagnosisTests(unittest.TestCase):
         self.assertIn("Not logged in", stderr.getvalue())
 
     def test_runner_reports_login_hint_in_result(self):
-        from handouter.agents.diagnosis import LOGIN_HINTS
-        with patch("handouter.agents.runner.run_forwarding", return_value=(1, "Not logged in · Please run /login")):
+        from coursecompiler.agents.diagnosis import LOGIN_HINTS
+        with patch("coursecompiler.agents.runner.run_forwarding", return_value=(1, "Not logged in · Please run /login")):
             temp = tempfile.TemporaryDirectory()
             self.addCleanup(temp.cleanup)
             root = Path(temp.name)
@@ -436,24 +436,24 @@ class AgentFailureDiagnosisTests(unittest.TestCase):
             transcript.write_text("课程内容。", encoding="utf-8")
             workspace = prepare_lecture(root / "out", lecture_id="L1", course_title="Course",
                                         transcript=transcript).workspace
-            with patch("handouter.agents.claude.availability", return_value=AgentAvailability("claude", True, "/fake/claude", "cli")), \
-                 patch("handouter.agents.claude.build_command", return_value=["/fake/claude", "--print"]):
+            with patch("coursecompiler.agents.claude.availability", return_value=AgentAvailability("claude", True, "/fake/claude", "cli")), \
+                 patch("coursecompiler.agents.claude.build_command", return_value=["/fake/claude", "--print"]):
                 result = run_cli_agent(workspace, agent="claude")
         self.assertFalse(result.validation_ok)
         self.assertEqual(result.failure_hint, LOGIN_HINTS["claude"])
         self.assertTrue(any(LOGIN_HINTS["claude"] in error for error in result.validation_errors))
 
     def test_logged_out_agent_fails_before_work(self):
-        from handouter import doctor
-        with patch("handouter.doctor.shutil.which", return_value="/fake/claude"), \
-             patch("handouter.agents.diagnosis.login_status", return_value="logged_out"):
+        from coursecompiler import doctor
+        with patch("coursecompiler.doctor.shutil.which", return_value="/fake/claude"), \
+             patch("coursecompiler.agents.diagnosis.login_status", return_value="logged_out"):
             with self.assertRaises(RuntimeError) as raised:
                 doctor.require_features(["core"], agent="claude")
         self.assertIn("/login", str(raised.exception))
         self.assertIn("未开始", str(raised.exception))
 
     def test_login_status_parsing(self):
-        from handouter.agents import diagnosis
+        from coursecompiler.agents import diagnosis
         cases = [("claude", '{"loggedIn": false}', 1, "logged_out"),
                  ("claude", '{"loggedIn": true}', 0, "logged_in"),
                  ("codex", "Logged in using ChatGPT", 0, "logged_in"),
@@ -466,9 +466,9 @@ class AgentFailureDiagnosisTests(unittest.TestCase):
                 return SimpleNamespace(returncode=code)
             return run
         for agent, out, code, expected in cases:
-            with patch("handouter.agents.diagnosis.subprocess.run", side_effect=fake_run(out, code)):
+            with patch("coursecompiler.agents.diagnosis.subprocess.run", side_effect=fake_run(out, code)):
                 self.assertEqual(diagnosis.login_status(agent, "/fake/" + agent), expected, (agent, out))
-        with patch("handouter.agents.diagnosis.subprocess.run", side_effect=OSError("boom")):
+        with patch("coursecompiler.agents.diagnosis.subprocess.run", side_effect=OSError("boom")):
             self.assertEqual(diagnosis.login_status("claude", "/fake/claude"), "unknown")
 
 
